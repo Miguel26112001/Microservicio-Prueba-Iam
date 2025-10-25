@@ -1,0 +1,130 @@
+version: '3.8'
+
+# Definición de todos los servicios (contenedores)
+services:
+
+  # 1. Base de Datos PostgreSQL
+  postgresdb:
+    image: postgres:15-alpine
+    container_name: postgresdb
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: 12345678
+    volumes:
+      - ./init-db.sql:/docker-entrypoint-initdb.d/init-db.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: always
+
+  # 2. Broker de Mensajería RabbitMQ
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: rabbitmq
+    # El puerto 5672 es para AMQP (comunicación con Spring Boot)
+    # El puerto 15672 es para la UI de administración (opcional)
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    restart: always
+
+  # 3. Servidor de Descubrimiento (Eureka)
+  discovery-server:
+    container_name: discovery-server
+    build:
+      context: .
+      args:
+        SERVICE_NAME: discovery-server
+    ports:
+      - "8761:8761"
+    restart: always
+
+  # 4. Microservicio IAM (nuevo)
+  iam-service:
+    container_name: iam-service
+    build:
+      context: .
+      args:
+        SERVICE_NAME: iam-platform
+    environment:
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery-server:8761/eureka/
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgresdb:5432/iam
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: 12345678
+      # Clave JWT compartida (la misma que usa el Gateway)
+      JWT_SECRET: WriteHereYourSecretStringForTokenSigningCredentials
+    depends_on:
+      discovery-server:
+        condition: service_started
+      postgresdb:
+        condition: service_healthy
+    restart: always
+    command: ["/bin/sh", "-c", "sleep 15 && java -jar /app/app.jar"]
+
+  # 5. Microservicio Profiles
+  profiles-service:
+    container_name: profiles-service
+    build:
+      context: .
+      args:
+        SERVICE_NAME: Profiles-Platform
+    environment:
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery-server:8761/eureka/
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgresdb:5432/profiles
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: 12345678
+    depends_on:
+      discovery-server:
+        condition: service_started
+      postgresdb:
+        condition: service_healthy
+    restart: always
+    command: ["/bin/sh", "-c", "sleep 15 && java -jar /app/app.jar"]
+
+  # 6. Microservicio Authors
+  authors-service:
+    container_name: authors-service
+    build:
+      context: .
+      args:
+        SERVICE_NAME: autores-platform
+    environment:
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery-server:8761/eureka/
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgresdb:5432/authors
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: 12345678
+    depends_on:
+      discovery-server:
+        condition: service_started
+      postgresdb:
+        condition: service_healthy
+    restart: always
+    command: ["/bin/sh", "-c", "sleep 15 && java -jar /app/app.jar"]
+
+  # 7. API Gateway
+  gateway-server:
+    container_name: gateway-server
+    build:
+      context: .
+      args:
+        SERVICE_NAME: api-gateway
+    ports:
+      - "8080:8080"
+    environment:
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery-server:8761/eureka/
+      # Se asegura de usar la misma clave que IAM
+      AUTHORIZATION_JWT_SECRET: WriteHereYourSecretStringForTokenSigningCredentials
+    depends_on:
+      discovery-server:
+        condition: service_started
+      iam-service:
+        condition: service_started
+      profiles-service:
+        condition: service_started
+      authors-service:
+        condition: service_started
+    restart: always
